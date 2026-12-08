@@ -11,8 +11,11 @@ vi.mock('../../src/background/embedder', () => ({
 // A fresh fake IndexedDB per test: each test imports the worker anew, and a copy left from an earlier test (a
 // debounced sync pull, a sweep) would otherwise write into the next test's database on a slow host (PR-6 build #7).
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
+  // Cancel this test's debounced sync push or pull (and wait for a running pass): left alone, it fires during a later
+  // test and writes into that test's chrome.storage (main build #52).
+  await (await import('../../src/background/sync')).cancelScheduledSync();
   vi.resetModules();
   vi.unstubAllGlobals();
 });

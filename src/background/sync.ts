@@ -532,11 +532,21 @@ export function handleSyncStorageChange(
 /** Turning sync off keeps the remote data; turning it on pulls, then pushes. */
 export async function setSyncEnabled(db: Db, enabled: boolean): Promise<SyncStatus> {
   await db.settings.set({ syncEnabled: enabled });
-  if (!enabled) {
-    for (const t of [pushTimer, pullTimer]) if (t !== undefined) clearTimeout(t);
-    pushTimer = pullTimer = undefined;
-  }
+  if (!enabled) cancelTimers();
   return pullSync(db);
+}
+function cancelTimers(): void {
+  for (const t of [pushTimer, pullTimer]) if (t !== undefined) clearTimeout(t);
+  pushTimer = pullTimer = undefined;
+}
+/**
+ * Cancels the debounced push and pull, then resolves once any pass already queued or running has finished.
+ * Nothing is written or removed. Tests call it before they drop the worker, so a timer left from one test cannot
+ * write into the next test's storage.
+ */
+export async function cancelScheduledSync(): Promise<void> {
+  cancelTimers();
+  await chain;
 }
 
 /**
@@ -545,8 +555,7 @@ export async function setSyncEnabled(db: Db, enabled: boolean): Promise<SyncStat
  * cancelled; a later pass starts from nothing.
  */
 export function clearSyncData(wipeLocal: () => Promise<void>): Promise<void> {
-  for (const t of [pushTimer, pullTimer]) if (t !== undefined) clearTimeout(t);
-  pushTimer = pullTimer = undefined;
+  cancelTimers();
   return serial(async () => {
     await wipeLocal();
     const ours = Object.keys(await chrome.storage.sync.get(null)).filter((k) => k.startsWith(SYNC_PREFIX));

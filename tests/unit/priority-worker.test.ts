@@ -12,7 +12,10 @@ vi.mock('../../src/background/embedder', () => ({
 }));
 // Each test starts from an empty database (the worker opens the same one every time).
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
-afterEach(() => {
+afterEach(async () => {
+  // Cancel this test's debounced sync push or pull (and wait for a running pass): left alone, it fires during a later
+  // test and writes into that test's chrome.storage (main build #52).
+  await (await import('../../src/background/sync')).cancelScheduledSync();
   vi.resetModules();
   vi.unstubAllGlobals();
 });
