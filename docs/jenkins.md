@@ -37,7 +37,7 @@ Every build (main, pull requests, tags, releases) runs these stages one after an
 | Secret scan | gitleaks over the whole git history (redacted report) | One static binary (cached) |
 | Lint | ESLint, including `eslint-plugin-security` on `src/` and the DOM-injection bans | Incremental cache in `/tmp` |
 | Type check | `tsc --noEmit` | Incremental cache in `/tmp` |
-| Unit tests | The unit suite with v8 coverage thresholds (`vitest.config.ts`), including the security suites `redos`, `security-model` and `security-rpc` | Coverage adds little |
+| Unit tests | The unit suite with v8 coverage thresholds (`vitest.config.ts`), including the security suites `redos`, `security-model` and `security-rpc` | One test file at a time (`--maxWorkers=1`): slower, but little memory and no timing failures |
 | Sonar | Self-hosted SonarQube Community with coverage, on main and release builds only (Community analyzes main alone); the build waits for the quality gate | Scanner JVM capped at 512 MB and its JS/TS analyzer at 1 GB (`sonar.javascript.node.maxspace`); the server runs separately |
 | Build and package | `verify-release` (permissions, CSP, URL allowlist, licenses, hashes, size), the ZIP, and a CycloneDX SBOM | — |
 

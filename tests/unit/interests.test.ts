@@ -214,7 +214,12 @@ describe('applyInterests', () => {
 
 describe('interests rpc', () => {
   type Out = { ok: true; data: { created: string[]; removed: string[] } };
-  afterEach(() => vi.resetModules());
+  afterEach(async () => {
+    // Cancel this test's debounced sync push or pull (and wait for a running pass): left alone, it fires during a later
+    // test and writes into that test's chrome.storage (main build #52).
+    await (await import('../../src/background/sync')).cancelScheduledSync();
+    vi.resetModules();
+  });
   /** The real background over the shared fake IndexedDB, reset to the install set and default settings. */
   async function background() {
     vi.doMock('../../src/background/embedder', () => ({
