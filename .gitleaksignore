@@ -1,0 +1,13 @@
+# Reviewed false positives (gitleaks fingerprints: commit:file:rule:line).
+# scripts/model-manifest.mjs: SHA-256 checksums of the tokenizer files, not keys.
+# tests/unit/lookup-text.test.ts: fake key shapes the look-up cleaner must strip.
+17e0df14e97a2eb0a79f40c4fc8357333c77a2a0:tests/unit/lookup-text.test.ts:generic-api-key:103
+17e0df14e97a2eb0a79f40c4fc8357333c77a2a0:tests/unit/lookup-text.test.ts:generic-api-key:106
+64d670189c7559484ad1c659bd02d93ce43659a6:scripts/model-manifest.mjs:generic-api-key:21
+64d670189c7559484ad1c659bd02d93ce43659a6:scripts/model-manifest.mjs:generic-api-key:22
+64d670189c7559484ad1c659bd02d93ce43659a6:scripts/model-manifest.mjs:generic-api-key:23
+667e1f25599a005dd24394738bf5b106380021d2:scripts/model-manifest.mjs:generic-api-key:6
+667e1f25599a005dd24394738bf5b106380021d2:scripts/model-manifest.mjs:generic-api-key:7
+667e1f25599a005dd24394738bf5b106380021d2:scripts/model-manifest.mjs:generic-api-key:8
+b2d8488f4178ddb3cce7a704d9f23df5eaad1f7d:tests/unit/lookup-text.test.ts:jwt:210
+ce038a10d201b11e8341026b369889fa94fdc039:scripts/model-manifest.mjs:generic-api-key:18
