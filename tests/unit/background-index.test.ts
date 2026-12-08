@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installChromeMock } from '../../src/ui/mock/chrome-mock';
 vi.mock('../../src/background/tab-index', async (orig) => {
   const m = await orig<typeof import('../../src/background/tab-index')>();
@@ -15,7 +16,13 @@ vi.mock('../../src/background/embedder', () => ({
   closeIfIdle: vi.fn(async () => undefined),
   OFFSCREEN_IDLE_ALARM: 'offscreen-idle',
 }));
-afterEach(() => vi.resetModules());
+// A fresh fake IndexedDB per test: each test imports the worker anew, and a copy left from an earlier test (a
+// debounced sync pull, a sweep) would otherwise write into the next test's database on a slow host (PR-6 build #7).
+beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
+afterEach(() => {
+  vi.resetModules();
+  vi.unstubAllGlobals();
+});
 describe('background index', () => {
   it('on install seeds groups, indexes and classifies tabs, then marks duplicates', async () => {
     const mock = installChromeMock({
@@ -507,7 +514,7 @@ describe('background index', () => {
       const mock = installChromeMock({ windows: [{ tabs: [{ url: 'https://a.com/', active: true }, SCAM] }] });
       const bg = await import('../../src/background/index');
       const { whenTabIndexIdle } = await import('../../src/background/tab-index');
-      await (await bg.getDb()).settings.set({ suspiciousTabs: true }); // the fake IndexedDB outlives each test
+      await (await bg.getDb()).settings.set({ suspiciousTabs: true }); // before install, which reads it
       mock.fireInstalled('update');
       await vi.waitFor(async () => {
         await whenTabIndexIdle();

@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installChromeMock } from '../../src/ui/mock/chrome-mock';
 vi.mock('../../src/background/embedder', () => ({
   embed: vi.fn(async (texts: string[]) => texts.map(() => new Float32Array(384).fill(0.05))),
@@ -7,9 +8,13 @@ vi.mock('../../src/background/embedder', () => ({
   closeIfIdle: vi.fn(async () => undefined),
   OFFSCREEN_IDLE_ALARM: 'offscreen-idle',
 }));
+// A fresh fake IndexedDB per test: each test imports the worker anew, and a copy left from an earlier test (a
+// debounced sync pull, a sweep) would otherwise write into the next test's database on a slow host (PR-6 build #7).
+beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
 afterEach(() => {
   vi.useRealTimers();
   vi.resetModules();
+  vi.unstubAllGlobals();
 });
 type S = import('../../src/shared/types').DashboardState;
 type Settings = import('../../src/shared/types').Settings;
