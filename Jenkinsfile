@@ -218,7 +218,7 @@ pipeline {
             // quality gate and fails with it. Community analyzes the main branch only, so it runs on main builds
             // (RELEASE-button releases included) and the plain job, and pull request and tag builds skip it.
             // Needs a Jenkins "Secret text" credential with the id sonar-token; until it exists, ordinary main builds
-            // skip with a notice and a release refuses to go out. The scanner JVM is kept small: the host has 4 GB.
+            // skip with a notice and a release refuses to go out. The scanner JVM is kept small (the host has 4 GB); sonar-project.properties caps its JS/TS analyzer too.
             when { expression { keepsWorkspace() } }
             environment {
                 SONAR_SCANNER_JAVA_OPTS = '-Xmx512m'

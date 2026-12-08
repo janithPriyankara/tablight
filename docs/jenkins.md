@@ -38,7 +38,7 @@ Every build (main, pull requests, tags, releases) runs these stages one after an
 | Lint | ESLint, including `eslint-plugin-security` on `src/` and the DOM-injection bans | Incremental cache in `/tmp` |
 | Type check | `tsc --noEmit` | Incremental cache in `/tmp` |
 | Unit tests | The unit suite with v8 coverage thresholds (`vitest.config.ts`), including the security suites `redos`, `security-model` and `security-rpc` | Coverage adds little |
-| Sonar | Self-hosted SonarQube Community with coverage, on main and release builds only (Community analyzes main alone); the build waits for the quality gate | Scanner JVM capped at 512 MB; the server runs separately |
+| Sonar | Self-hosted SonarQube Community with coverage, on main and release builds only (Community analyzes main alone); the build waits for the quality gate | Scanner JVM capped at 512 MB and its JS/TS analyzer at 1 GB (`sonar.javascript.node.maxspace`); the server runs separately |
 | Build and package | `verify-release` (permissions, CSP, URL allowlist, licenses, hashes, size), the ZIP, and a CycloneDX SBOM | — |
 
 Binaries are pinned by version and checked against their release's published checksums before first use.
@@ -47,7 +47,7 @@ Pull request and tag builds run in a throwaway workspace: emptied before checkou
 
 ### Sonar setup (once)
 
-SonarQube Community runs on the Jenkins host in the container `sonarqube`, on Jenkins' Docker network `web` (restart: unless-stopped), so the pipeline reaches it at `http://sonarqube:9000`; the UI is public at https://sonar.theteapotlk.com. Memory is tight (4 GB host, SonarQube capped at 1.8 GB), so the scanner runs alone, after the unit tests, with a 512 MB JVM.
+SonarQube Community runs on the Jenkins host in the container `sonarqube`, on Jenkins' Docker network `web` (restart: unless-stopped), so the pipeline reaches it at `http://sonarqube:9000`; the UI is public at https://sonar.theteapotlk.com. Memory is tight (4 GB host, SonarQube capped at 1.8 GB), so the scanner runs alone, after the unit tests, with a 512 MB JVM, and its JavaScript/TypeScript analyzer (a separate Node.js process that would otherwise size itself at about half the host's memory) is capped at 1 GB.
 
 1. In SonarQube, create the project with the key `tablight` and main branch `main` (or let the first analysis create it).
 2. Create a project analysis token and add it in Jenkins as a **Secret text** credential with the id `sonar-token`.
