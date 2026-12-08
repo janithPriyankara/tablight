@@ -210,7 +210,10 @@ pipeline {
         stage('Unit tests') {
             steps {
                 // --coverage: fails under the thresholds in vitest.config.ts; lcov/cobertura reports land in reports/coverage.
-                sh 'npm test -- --coverage --reporter=default --reporter=junit --outputFile.junit=reports/unit.xml'
+                // --maxWorkers=1: one test file at a time. The shared 4 GB host has little free memory, and parallel
+                // workers made timing-sensitive tests fail at random (builds PR-6 #3/#5/#7, main #52). Slower, but
+                // a build here is not time critical; a red main is not acceptable.
+                sh 'npm test -- --coverage --maxWorkers=1 --reporter=default --reporter=junit --outputFile.junit=reports/unit.xml'
             }
         }
         stage('Sonar') {
