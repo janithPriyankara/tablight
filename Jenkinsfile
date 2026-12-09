@@ -51,16 +51,12 @@ pipeline {
     }
     triggers {
         // Pushes, PRs and tags arrive through the multibranch job's GitHub webhook (/github-webhook/).
-        // Nightly, main only: full browser suite and the 200-tab performance check.
+        // Nightly, main only: every check again, with the 200-tab performance check.
         cron(env.BRANCH_NAME == 'main' ? 'H 2 * * *' : '')
     }
     parameters {
         choice(name: 'RELEASE', choices: ['none', 'patch', 'minor', 'major'],
             description: 'main only: run every check, bump the version (patch 1.0.1→1.0.2, minor →1.1.0, major →2.0.0), push the commit and tag, and publish a GitHub release.')
-        booleanParam(name: 'RUN_QUALITY_TESTS', defaultValue: false,
-            description: 'Run model/classification quality tests (requires extra CPU and memory).')
-        booleanParam(name: 'RUN_E2E_TESTS', defaultValue: false,
-            description: 'Download Chromium and test the extension; requires Chromium Linux libraries on this node.')
         string(name: 'PERF_TABS', defaultValue: '100',
             description: 'Tabs the @perf test asks for (the nightly build asks for 200). It opens fewer, in windows of 25, when the free memory has no room for them; the log says how many.')
         string(name: 'E2E_WORKERS', defaultValue: '2',
@@ -250,8 +246,9 @@ pipeline {
                 sh 'node scripts/model-cache.mjs save "$MODEL_CACHE"'
             }
         }
+        // Quality and browser tests run on every build (main, PRs, tags): nothing is skipped. Builds never run
+        // side by side (disableConcurrentBuilds, one executor), so they have the host's memory to themselves.
         stage('Quality tests') {
-            when { expression { params.RUN_QUALITY_TESTS || isRelease() } }
             steps {
                 sh 'npm run test:quality -- --reporter=junit --outputFile.junit=reports/quality.xml'
             }
@@ -265,7 +262,6 @@ pipeline {
             }
         }
         stage('Browser tests') {
-            when { expression { params.RUN_E2E_TESTS || isNightly() || isRelease() } }
             environment {
                 // Nightly asks for 200 tabs, other runs for PERF_TABS. The test opens only as many as the host's free
                 // memory fits (tests/e2e/fixtures/perf-tabs.ts): the OOM killer took Chrome at 100 and 200 tabs here.
