@@ -8,20 +8,17 @@ Install the **NodeJS** Jenkins plugin. Under **Manage Jenkins → Tools → Node
 
 Keep at least one executor online on the intended node. Existing labels can remain; this job does not require the `docker` label. If Jenkins has multiple nodes, restrict this job's agent to a suitable Linux node instead of `any`.
 
-Leave `RUN_E2E_TESTS` off unless Chromium's Linux libraries are already installed on the node. NodeJS tool installation does not install OS libraries. The repository's `ci/jenkins/Dockerfile` remains an optional image for a dedicated Jenkins installation; it is not required for your shared Jenkins and should not replace its existing image.
+Every build runs the browser tests. On a node without Chromium's Linux libraries (NodeJS tool installation does not install OS libraries), `scripts/ci/e2e-no-root.sh` puts them in a private folder without root. The repository's `ci/jenkins/Dockerfile` remains an optional image for a dedicated Jenkins installation; it is not required for your shared Jenkins and should not replace its existing image.
 
 ## Configure the job
 
-Required Jenkins plugins: **Pipeline** (including Declarative), **Git**, **NodeJS**, and **JUnit**. Select **Pipeline script from SCM → Git**:
-
-- Repository: `https://github.com/janithPriyankara/tablight.git`
-- Branch: `*/main`
-- Script path: `Jenkinsfile`
-- Credentials: your GitHub credential if the repository is private
-
-Save and run **Build Now**. After the first run registers parameters, **Build with Parameters** offers `RUN_QUALITY_TESTS` and `RUN_E2E_TESTS`, both off by default.
-
-The pipeline cleans its workspace, checks out code, installs lockfile dependencies, runs ESLint, TypeScript and unit tests, prepares the checksum-verified model assets (the bundled model is committed in the repository and only verified; `scripts/model-cache.mjs` removes any other model left in `public/models` and does not use the `/tmp/tablight-model-cache` cache for a committed model), and packages the extension. Optional model-quality tests run after asset preparation; optional browser tests run against the built extension. Command failures stop the build and prevent release archiving.
+Required Jenkins plugins: **Pipeline** (including Declarative), **Pipeline: Multibranch**, **Git**, **GitHub Branch Source**, **NodeJS**, and **JUnit**. Create one **Multibranch Pipeline** job (here `tablight-cicd`) with a GitHub source:
+- Repository: `https://github.com/janithPriyankara/tablight.git`, with your GitHub credential
+- Behaviours: discover branches, pull requests from origin, and tags
+- Build configuration: by Jenkinsfile, script path `Jenkinsfile`
+It builds main, every pull request and every `v1.2.3` tag, and its main job runs the nightly build. Do not also create a plain Pipeline job for the same repository: it would only build main again (no releases, no nightly) and take the single executor from the real one.
+Run **Scan Multibranch Pipeline Now** once. After main's first build registers parameters, **Build with Parameters** on main offers `RELEASE`, `PERF_TABS` and `E2E_WORKERS`.
+The pipeline cleans its workspace, checks out code, installs lockfile dependencies, runs ESLint, TypeScript and unit tests, prepares the checksum-verified model assets (the bundled model is committed in the repository and only verified; `scripts/model-cache.mjs` removes any other model left in `public/models` and does not use the `/tmp/tablight-model-cache` cache for a committed model), and packages the extension. Model-quality tests run after asset preparation and browser tests run against the built extension, on every build: main, pull requests and tags. Every stage runs on every build; nothing is skipped. Sonar analyzes pull requests into their own project (`tablight-pr`), because SonarQube Community keeps one branch per project. The release stages (Bump version, GitHub release) publish only for a release (the `RELEASE` button on main, or a `v1.2.3` tag); every other build runs them as a dry run that checks the next version, that the GitHub token can push, that the tag and the release are free, and the release notes and checksums, and logs what it would publish. Command failures stop the build and prevent release archiving.
 
 Successful builds expose `release/tablight-<version>.zip` under **Artifacts**. JUnit reports and Playwright failure traces are archived before workspace cleanup. The timeout is 60 minutes; Jenkins keeps only the latest 2 builds (records, logs and artifacts) per job and branch, to spare the server's disk; releases keep their files on GitHub. In the multibranch job, also set **Orphaned Item Strategy → Discard old items** (max 0) so branch and PR jobs go once the branch or PR closes. Browser store publishing remains manual.
 
@@ -60,7 +57,7 @@ Pull request and tag builds skip the stage (Community has no branch or pull requ
 - **Still seeing docker inspect/pull:** confirm Jenkins fetches the latest main, rather than replaying an old pipeline.
 - **Waiting for an executor:** make sure the node is online, has an executor, and allows this job to run there.
 - **Workspace permission denied:** earlier root-based builds may have left files owned by root. Repair ownership only in this job's workspace to match the Jenkins user.
-- **Browser libraries missing:** leave browser tests off or have an administrator prepare the browser libraries on a suitable agent.
+- **Browser libraries missing:** check the `e2e-no-root` output in the Browser tests stage, or have an administrator install the browser libraries on the agent.
 - **Tests fail:** inspect reports and logs; these remain required build failures.
 
 Local npm checks do not establish a Jenkins runtime result. Validate the Declarative syntax with your Jenkins [Pipeline linter](https://www.jenkins.io/doc/book/pipeline/development/#linter), then run the job on the VM.
