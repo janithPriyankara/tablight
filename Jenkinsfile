@@ -125,6 +125,10 @@ pipeline {
                 '''
             }
         }
+        // A failing check (supply chain to quality tests, and the browser tests) marks its stage and the build failed
+        // but does not stop the build: every later stage still runs, so one build shows every problem at once. Only
+        // checkout, install, model assets and packaging stop it (nothing after them could run), and a release never
+        // publishes from a failed build.
         stage('Supply chain') {
             // Known vulnerabilities at any severity in the npm lockfile (shipped and dev) fail the build, from OSV
             // (GitHub advisories, npm) and npm's own audit. The build-time Python requirements (fine-tuning; nothing
@@ -135,36 +139,38 @@ pipeline {
                 TOOLS = '/tmp/tablight-tools'
             }
             steps {
-                sh '''
-                    set -eu
-                    bin="$TOOLS/osv-scanner-$OSV_VERSION"
-                    if [ ! -x "$bin" ]; then
-                        tmp="$(mktemp -d)"
-                        base="https://github.com/google/osv-scanner/releases/download/v$OSV_VERSION"
-                        curl -fsSL -o "$tmp/osv-scanner_linux_amd64" "$base/osv-scanner_linux_amd64"
-                        curl -fsSL -o "$tmp/sums" "$base/osv-scanner_SHA256SUMS"
-                        (cd "$tmp" && grep " osv-scanner_linux_amd64\\$" sums | sha256sum -c -)
-                        mkdir -p "$TOOLS" && install -m 0755 "$tmp/osv-scanner_linux_amd64" "$bin"
-                        rm -rf "$tmp"
-                    fi
-                    "$bin" --version
-                    set +e
-                    # Gate: the npm lockfile, which is what ships (and the dev tools that build it).
-                    "$bin" scan source -L package-lock.json --format json --output reports/osv.json
-                    "$bin" scan source -L package-lock.json
-                    osv=$?
-                    # Report only: the build-time Python requirements. They never ship, and some advisories on them
-                    # have no fixed version yet, so they must not block every build. Read reports/osv-python.json.
-                    "$bin" scan source -L scripts/finetune/requirements.txt --format json --output reports/osv-python.json
-                    "$bin" scan source -L scripts/finetune/requirements.txt \
-                        || echo "WARNING: known vulnerabilities in scripts/finetune/requirements.txt (build-time only, not a gate)"
-                    npm audit --json > reports/npm-audit.json
-                    npm audit --audit-level=low
-                    audit=$?
-                    npm audit signatures
-                    sigs=$?
-                    [ "$osv" -eq 0 ] && [ "$audit" -eq 0 ] && [ "$sigs" -eq 0 ]
-                '''
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh '''
+                        set -eu
+                        bin="$TOOLS/osv-scanner-$OSV_VERSION"
+                        if [ ! -x "$bin" ]; then
+                            tmp="$(mktemp -d)"
+                            base="https://github.com/google/osv-scanner/releases/download/v$OSV_VERSION"
+                            curl -fsSL -o "$tmp/osv-scanner_linux_amd64" "$base/osv-scanner_linux_amd64"
+                            curl -fsSL -o "$tmp/sums" "$base/osv-scanner_SHA256SUMS"
+                            (cd "$tmp" && grep " osv-scanner_linux_amd64\\$" sums | sha256sum -c -)
+                            mkdir -p "$TOOLS" && install -m 0755 "$tmp/osv-scanner_linux_amd64" "$bin"
+                            rm -rf "$tmp"
+                        fi
+                        "$bin" --version
+                        set +e
+                        # Gate: the npm lockfile, which is what ships (and the dev tools that build it).
+                        "$bin" scan source -L package-lock.json --format json --output reports/osv.json
+                        "$bin" scan source -L package-lock.json
+                        osv=$?
+                        # Report only: the build-time Python requirements. They never ship, and some advisories on them
+                        # have no fixed version yet, so they must not block every build. Read reports/osv-python.json.
+                        "$bin" scan source -L scripts/finetune/requirements.txt --format json --output reports/osv-python.json
+                        "$bin" scan source -L scripts/finetune/requirements.txt \
+                            || echo "WARNING: known vulnerabilities in scripts/finetune/requirements.txt (build-time only, not a gate)"
+                        npm audit --json > reports/npm-audit.json
+                        npm audit --audit-level=low
+                        audit=$?
+                        npm audit signatures
+                        sigs=$?
+                        [ "$osv" -eq 0 ] && [ "$audit" -eq 0 ] && [ "$sigs" -eq 0 ]
+                    '''
+                }
             }
         }
         stage('Secret scan') {
@@ -176,40 +182,52 @@ pipeline {
                 TOOLS = '/tmp/tablight-tools'
             }
             steps {
-                sh '''
-                    set -eu
-                    bin="$TOOLS/gitleaks-$GITLEAKS_VERSION"
-                    if [ ! -x "$bin" ]; then
-                        tmp="$(mktemp -d)"
-                        base="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION"
-                        tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-                        curl -fsSL -o "$tmp/$tgz" "$base/$tgz"
-                        curl -fsSL -o "$tmp/sums.txt" "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
-                        (cd "$tmp" && grep " $tgz\\$" sums.txt | sha256sum -c -)
-                        tar -xzf "$tmp/$tgz" -C "$tmp" gitleaks
-                        mkdir -p "$TOOLS" && install -m 0755 "$tmp/gitleaks" "$bin"
-                        rm -rf "$tmp"
-                    fi
-                    "$bin" version
-                    "$bin" git --redact --no-banner --exit-code 1 --report-format json --report-path reports/gitleaks.json .
-                '''
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh '''
+                        set -eu
+                        bin="$TOOLS/gitleaks-$GITLEAKS_VERSION"
+                        if [ ! -x "$bin" ]; then
+                            tmp="$(mktemp -d)"
+                            base="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION"
+                            tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+                            curl -fsSL -o "$tmp/$tgz" "$base/$tgz"
+                            curl -fsSL -o "$tmp/sums.txt" "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+                            (cd "$tmp" && grep " $tgz\\$" sums.txt | sha256sum -c -)
+                            tar -xzf "$tmp/$tgz" -C "$tmp" gitleaks
+                            mkdir -p "$TOOLS" && install -m 0755 "$tmp/gitleaks" "$bin"
+                            rm -rf "$tmp"
+                        fi
+                        "$bin" version
+                        "$bin" git --redact --no-banner --exit-code 1 --report-format json --report-path reports/gitleaks.json .
+                    '''
+                }
             }
         }
         // One after another, not side by side: the shared Jenkins host is small, and peak memory matters more than minutes.
         // Lint and type check re-check only what changed since the last build (results kept in /tmp, keyed by content).
         stage('Lint') {
-            steps { sh 'npm run lint -- --cache --cache-strategy content --cache-location /tmp/tablight-eslint-cache/' }
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh 'npm run lint -- --cache --cache-strategy content --cache-location /tmp/tablight-eslint-cache/'
+                }
+            }
         }
         stage('Type check') {
-            steps { sh 'npx --no-install tsc --noEmit --incremental --tsBuildInfoFile /tmp/tablight-tsc/tsbuildinfo' }
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh 'npx --no-install tsc --noEmit --incremental --tsBuildInfoFile /tmp/tablight-tsc/tsbuildinfo'
+                }
+            }
         }
         stage('Unit tests') {
             steps {
-                // --coverage: fails under the thresholds in vitest.config.ts; lcov/cobertura reports land in reports/coverage.
-                // --maxWorkers=1: one test file at a time. The shared 4 GB host has little free memory, and parallel
-                // workers made timing-sensitive tests fail at random (builds PR-6 #3/#5/#7, main #52). Slower, but
-                // a build here is not time critical; a red main is not acceptable.
-                sh 'npm test -- --coverage --maxWorkers=1 --reporter=default --reporter=junit --outputFile.junit=reports/unit.xml'
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    // --coverage: fails under the thresholds in vitest.config.ts; lcov/cobertura reports land in reports/coverage.
+                    // --maxWorkers=1: one test file at a time. The shared 4 GB host has little free memory, and parallel
+                    // workers made timing-sensitive tests fail at random (builds PR-6 #3/#5/#7, main #52). Slower, but
+                    // a build here is not time critical; a red main is not acceptable.
+                    sh 'npm test -- --coverage --maxWorkers=1 --reporter=default --reporter=junit --outputFile.junit=reports/unit.xml'
+                }
             }
         }
         stage('Sonar') {
@@ -223,8 +241,10 @@ pipeline {
                 SONAR_PROJECT = "${env.CHANGE_ID ? '-Dsonar.projectKey=tablight-pr -Dsonar.projectName=Tablight-pull-requests' : ''}"
             }
             steps {
-                withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
-                    sh 'npx --no-install sonar-scanner-npm -Dsonar.token="$SONAR_TOKEN" $SONAR_PROJECT'
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+                        sh 'npx --no-install sonar-scanner-npm -Dsonar.token="$SONAR_TOKEN" $SONAR_PROJECT'
+                    }
                 }
             }
         }
@@ -243,7 +263,9 @@ pipeline {
         // side by side (disableConcurrentBuilds, one executor), so they have the host's memory to themselves.
         stage('Quality tests') {
             steps {
-                sh 'npm run test:quality -- --reporter=junit --outputFile.junit=reports/quality.xml'
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    sh 'npm run test:quality -- --reporter=junit --outputFile.junit=reports/quality.xml'
+                }
             }
         }
         stage('Build and package') {
