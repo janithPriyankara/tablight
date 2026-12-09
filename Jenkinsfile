@@ -62,9 +62,9 @@ pipeline {
         booleanParam(name: 'RUN_E2E_TESTS', defaultValue: false,
             description: 'Download Chromium and test the extension; requires Chromium Linux libraries on this node.')
         string(name: 'PERF_TABS', defaultValue: '100',
-            description: 'Tabs opened by the @perf test. The nightly build uses 200 (500 crashes Chromium on this host).')
+            description: 'Tabs the @perf test asks for (the nightly build asks for 200). It opens fewer, in windows of 25, when the free memory has no room for them; the log says how many.')
         string(name: 'E2E_WORKERS', defaultValue: '2',
-            description: 'How many browser test files run at once (each starts its own Chromium). The 500-tab @perf test always runs alone afterwards.')
+            description: 'How many browser test files run at once (each starts its own Chromium). The @perf test always runs alone afterwards.')
     }
     environment {
         CI = 'true'
@@ -267,8 +267,8 @@ pipeline {
         stage('Browser tests') {
             when { expression { params.RUN_E2E_TESTS || isNightly() || isRelease() } }
             environment {
-                // Nightly: 200 tabs (500 real tabs crash Chromium on this host, build #30). Releases use the normal
-                // size so a release never depends on host memory.
+                // Nightly asks for 200 tabs, other runs for PERF_TABS. The test opens only as many as the host's free
+                // memory fits (tests/e2e/fixtures/perf-tabs.ts): the OOM killer took Chrome at 100 and 200 tabs here.
                 PERF_TABS = "${isNightly() ? '200' : params.PERF_TABS}"
             }
             steps {
@@ -278,7 +278,7 @@ pipeline {
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     sh "scripts/ci/e2e-no-root.sh --reporter=list,junit --workers=${params.E2E_WORKERS} --grep-invert @perf"
                 }
-                // 500 real tabs need the host's memory to themselves.
+                // Hundreds of real tabs need the host's memory to themselves.
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     withEnv(['PLAYWRIGHT_JUNIT_OUTPUT_FILE=reports/e2e-perf.xml']) {
                         sh 'scripts/ci/e2e-no-root.sh --reporter=list,junit --workers=1 --grep @perf'
