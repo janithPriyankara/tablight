@@ -56,7 +56,7 @@ pipeline {
     }
     parameters {
         choice(name: 'RELEASE', choices: ['none', 'patch', 'minor', 'major'],
-            description: 'main only: run every check, bump the version (patch 1.0.1→1.0.2, minor →1.1.0, major →2.0.0), push the commit and tag, and publish a GitHub release.')
+            description: 'main only: run every check, bump the version (patch 1.0.1→1.0.2, minor →1.1.0, major →2.0.0), push the commit and tag, and publish a GitHub release. With none, the release steps run as a dry run (patch).')
         string(name: 'PERF_TABS', defaultValue: '100',
             description: 'Tabs the @perf test asks for (the nightly build asks for 200). It opens fewer, in windows of 25, when the free memory has no room for them; the log says how many.')
         string(name: 'E2E_WORKERS', defaultValue: '2',
@@ -213,25 +213,18 @@ pipeline {
             }
         }
         stage('Sonar') {
-            // Self-hosted SonarQube Community (sonar-project.properties) with the unit coverage; the build waits for the
-            // quality gate and fails with it. Community analyzes the main branch only, so it runs on main builds
-            // (RELEASE-button releases included) and the plain job, and pull request and tag builds skip it.
-            // Needs a Jenkins "Secret text" credential with the id sonar-token; until it exists, ordinary main builds
-            // skip with a notice and a release refuses to go out. The scanner JVM is kept small (the host has 4 GB); sonar-project.properties caps its JS/TS analyzer too.
-            when { expression { keepsWorkspace() } }
+            // Self-hosted SonarQube Community (sonar-project.properties) with the unit coverage, on every build; the
+            // build waits for the quality gate and fails with it. Community keeps one branch per project, so pull
+            // requests go to their own project (tablight-pr) and never overwrite main's dashboard; main, tag and plain
+            // job builds use tablight. Needs the Jenkins "Secret text" credential sonar-token (a missing one fails the
+            // build). The scanner JVM is kept small (the host has 4 GB); sonar-project.properties caps its JS/TS analyzer too.
             environment {
                 SONAR_SCANNER_JAVA_OPTS = '-Xmx512m'
+                SONAR_PROJECT = "${env.CHANGE_ID ? '-Dsonar.projectKey=tablight-pr -Dsonar.projectName=Tablight-pull-requests' : ''}"
             }
             steps {
-                script {
-                    try {
-                        withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
-                            sh 'npx --no-install sonar-scanner-npm -Dsonar.token="$SONAR_TOKEN"'
-                        }
-                    } catch (org.jenkinsci.plugins.credentialsbinding.impl.CredentialNotFoundException e) {
-                        if (isRelease()) error('Sonar: no sonar-token credential; a release needs the Sonar quality gate.')
-                        echo 'Sonar: no sonar-token credential yet; skipping (add it to enable the quality gate).'
-                    }
+                withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+                    sh 'npx --no-install sonar-scanner-npm -Dsonar.token="$SONAR_TOKEN" $SONAR_PROJECT'
                 }
             }
         }
@@ -287,93 +280,148 @@ pipeline {
                 archiveArtifacts artifacts: 'release/tablight-*.zip,release/tablight-*.sbom.cdx.json', fingerprint: true
             }
         }
+        // The release stages run on every build. Only a release publishes (the RELEASE button on main, or a v1.2.3
+        // tag); every other build runs them as a dry run: the next version, that the GitHub token can push, that the
+        // tag and the release do not exist yet, the release notes and the checksums, and it logs what it would publish.
         stage('Bump version') {
-            // Button release only, after every check passed: commit the new version and push it with its tag.
-            when { expression { isButtonRelease() && currentBuild.currentResult == 'SUCCESS' } }
             steps {
-                withCredentials([usernamePassword(credentialsId: 'dcc58858-b705-437a-adac-d64dd39c12a3',
-                        usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
-                    sh '''
-                        set -eu
-                        git config user.name "Jenkins"
-                        git config user.email "jenkins@users.noreply.github.com"
-                        git checkout -B main
-                        npm version "$RELEASE" -m "release %s"
-                        # The ZIP was built before the bump; rebuild so its name and manifest carry the new version.
-                        npm run package
-                        npm run sbom
-                        tag="v$(node -p "require('./package.json').version")"
-                        url="https://x-access-token:$GH_TOKEN@github.com/janithPriyankara/tablight.git"
-                        # Fails (and releases nothing) if main moved on GitHub while this build ran.
-                        git push "$url" main "$tag"
-                        echo "$tag" > release-tag.txt
-                    '''
+                script {
+                    if (!isButtonRelease()) {
+                        withCredentials([usernamePassword(credentialsId: 'dcc58858-b705-437a-adac-d64dd39c12a3',
+                                usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                            withEnv(["KIND=${(params.RELEASE ?: 'none') == 'none' ? 'patch' : params.RELEASE}"]) {
+                                sh '''
+                                    set -eu
+                                    current=$(node -p "require('./package.json').version")
+                                    next=$(node -e '
+                                        const [ma, mi, pa] = process.argv[1].split(".").map(Number);
+                                        const k = process.argv[2];
+                                        console.log(k === "major" ? `${ma + 1}.0.0` : k === "minor" ? `${ma}.${mi + 1}.0` : `${ma}.${mi}.${pa + 1}`);
+                                    ' "$current" "$KIND")
+                                    api=https://api.github.com/repos/janithPriyankara/tablight
+                                    push=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api" | node -pe 'JSON.parse(require("fs").readFileSync(0)).permissions?.push === true')
+                                    if [ "$push" != true ]; then echo "Dry run: the GitHub credential cannot push to the repository" >&2; exit 1; fi
+                                    url="https://x-access-token:$GH_TOKEN@github.com/janithPriyankara/tablight.git"
+                                    if [ -n "$(git ls-remote --tags "$url" "refs/tags/v$next")" ]; then
+                                        echo "Dry run: tag v$next already exists on GitHub" >&2; exit 1
+                                    fi
+                                    echo "v$next" > release-tag-dry-run.txt
+                                    echo "Dry run: a $KIND release would commit $current -> $next and push main with tag v$next (the token can push; the tag is free)."
+                                '''
+                            }
+                        }
+                    } else {
+                        if (currentBuild.currentResult != 'SUCCESS') error('Not releasing: an earlier stage failed.')
+                        withCredentials([usernamePassword(credentialsId: 'dcc58858-b705-437a-adac-d64dd39c12a3',
+                                usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                            sh '''
+                                set -eu
+                                git config user.name "Jenkins"
+                                git config user.email "jenkins@users.noreply.github.com"
+                                git checkout -B main
+                                npm version "$RELEASE" -m "release %s"
+                                # The ZIP was built before the bump; rebuild so its name and manifest carry the new version.
+                                npm run package
+                                npm run sbom
+                                tag="v$(node -p "require('./package.json').version")"
+                                url="https://x-access-token:$GH_TOKEN@github.com/janithPriyankara/tablight.git"
+                                # Fails (and releases nothing) if main moved on GitHub while this build ran.
+                                git push "$url" main "$tag"
+                                echo "$tag" > release-tag.txt
+                            '''
+                        }
+                        archiveArtifacts artifacts: 'release/tablight-*.zip,release/tablight-*.sbom.cdx.json', fingerprint: true
+                    }
                 }
-                archiveArtifacts artifacts: 'release/tablight-*.zip,release/tablight-*.sbom.cdx.json', fingerprint: true
             }
         }
         stage('GitHub release') {
-            // Only for a v1.2.3 tag or the RELEASE button, and only when every stage above passed.
-            when { expression { isRelease() && currentBuild.currentResult == 'SUCCESS' } }
+            // Publishes for a v1.2.3 tag or the RELEASE button, only when every stage above passed; a dry run otherwise.
             steps {
-                withCredentials([usernamePassword(credentialsId: 'dcc58858-b705-437a-adac-d64dd39c12a3',
-                        usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
-                    sh '''
-                        set -eu
-                        TAG_NAME="${TAG_NAME:-$(cat release-tag.txt)}"
-                        export TAG_NAME
-                        version=$(node -p "require('./package.json').version")
-                        if [ "v$version" != "$TAG_NAME" ]; then
-                            echo "Tag $TAG_NAME does not match package.json version $version; not releasing." >&2
-                            exit 1
-                        fi
-                        zip="release/tablight-$version.zip"
-                        api=https://api.github.com/repos/janithPriyankara/tablight
-                        auth="Authorization: Bearer $GH_TOKEN"
-                        # A button release pushes its tag, which starts a tag build too: whichever comes second
-                        # finds the release already there and stops here.
-                        if [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" "$api/releases/tags/$TAG_NAME")" = 200 ]; then
-                            echo "Release $TAG_NAME already exists; nothing to do."
-                            exit 0
-                        fi
-                        # Notes: the feat/fix/perf commits since the previous version tag (scripts/release-notes.mjs).
-                        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-                            git fetch --quiet --unshallow https://github.com/janithPriyankara/tablight.git
-                        fi
-                        git fetch --quiet --tags --force https://github.com/janithPriyankara/tablight.git
-                        node scripts/release-notes.mjs HEAD --tag "$TAG_NAME" > release-notes.md
-                        echo "Release notes:" && cat release-notes.md
-                        node -e 'const v = require("./package.json").version; process.stdout.write(JSON.stringify({
-                            tag_name: process.env.TAG_NAME, name: "Tablight " + v,
-                            body: require("fs").readFileSync("release-notes.md", "utf8") }))' > release-request.json
-                        code=$(curl -s -o release.json -w '%{http_code}' -X POST -H "$auth" \\
-                            -H "Accept: application/vnd.github+json" "$api/releases" --data @release-request.json || echo curl-failed)
-                        if [ "$code" != 201 ]; then
-                            echo "Creating the GitHub release failed: HTTP $code" >&2
-                            sed -n 1,20p release.json >&2
-                            exit 1
-                        fi
-                        id=$(node -p "require('./release.json').id")
-                        page=$(node -p "require('./release.json').html_url")
-                        # The ZIP, its CycloneDX SBOM, and SHA-256 sums of both (so a download can be checked).
-                        sbom="release/tablight-$version.sbom.cdx.json"
-                        (cd release && sha256sum "tablight-$version.zip" "tablight-$version.sbom.cdx.json" > SHA256SUMS)
-                        for f in "$zip:application/zip" "$sbom:application/vnd.cyclonedx+json" "release/SHA256SUMS:text/plain"; do
-                            path="${f%%:*}"
-                            type="${f#*:}"
-                            name="$(basename "$path")"
-                            code=$(curl -s -o asset.json -w '%{http_code}' -X POST -H "$auth" \\
-                                -H "Content-Type: $type" --data-binary "@$path" \\
-                                "https://uploads.github.com/repos/janithPriyankara/tablight/releases/$id/assets?name=$name" \\
-                                || echo curl-failed)
-                            if [ "$code" != 201 ]; then
-                                echo "Uploading $path failed: HTTP $code" >&2
-                                sed -n 1,20p asset.json >&2
-                                exit 1
-                            fi
-                        done
-                        echo "Released: $page"
-                    '''
+                script {
+                    if (!isRelease()) {
+                        withCredentials([usernamePassword(credentialsId: 'dcc58858-b705-437a-adac-d64dd39c12a3',
+                                usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                            sh '''
+                                set -eu
+                                tag=$(cat release-tag-dry-run.txt)
+                                version=$(node -p "require('./package.json').version")
+                                api=https://api.github.com/repos/janithPriyankara/tablight
+                                if [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "$api/releases/tags/$tag")" = 200 ]; then
+                                    echo "Dry run: release $tag already exists on GitHub" >&2; exit 1
+                                fi
+                                if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+                                    git fetch --quiet --unshallow https://github.com/janithPriyankara/tablight.git
+                                fi
+                                git fetch --quiet --tags --force https://github.com/janithPriyankara/tablight.git
+                                node scripts/release-notes.mjs HEAD --tag "$tag" > release-notes.md
+                                (cd release && sha256sum "tablight-$version.zip" "tablight-$version.sbom.cdx.json")
+                                echo "Dry run: would publish GitHub release $tag with its ZIP, SBOM and SHA256SUMS. Notes:"
+                                cat release-notes.md
+                            '''
+                        }
+                    } else {
+                        if (currentBuild.currentResult != 'SUCCESS') error('Not releasing: an earlier stage failed.')
+                        withCredentials([usernamePassword(credentialsId: 'dcc58858-b705-437a-adac-d64dd39c12a3',
+                                usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                            sh '''
+                                set -eu
+                                TAG_NAME="${TAG_NAME:-$(cat release-tag.txt)}"
+                                export TAG_NAME
+                                version=$(node -p "require('./package.json').version")
+                                if [ "v$version" != "$TAG_NAME" ]; then
+                                    echo "Tag $TAG_NAME does not match package.json version $version; not releasing." >&2
+                                    exit 1
+                                fi
+                                zip="release/tablight-$version.zip"
+                                api=https://api.github.com/repos/janithPriyankara/tablight
+                                auth="Authorization: Bearer $GH_TOKEN"
+                                # A button release pushes its tag, which starts a tag build too: whichever comes second
+                                # finds the release already there and stops here.
+                                if [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" "$api/releases/tags/$TAG_NAME")" = 200 ]; then
+                                    echo "Release $TAG_NAME already exists; nothing to do."
+                                    exit 0
+                                fi
+                                # Notes: the feat/fix/perf commits since the previous version tag (scripts/release-notes.mjs).
+                                if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+                                    git fetch --quiet --unshallow https://github.com/janithPriyankara/tablight.git
+                                fi
+                                git fetch --quiet --tags --force https://github.com/janithPriyankara/tablight.git
+                                node scripts/release-notes.mjs HEAD --tag "$TAG_NAME" > release-notes.md
+                                echo "Release notes:" && cat release-notes.md
+                                node -e 'const v = require("./package.json").version; process.stdout.write(JSON.stringify({
+                                    tag_name: process.env.TAG_NAME, name: "Tablight " + v,
+                                    body: require("fs").readFileSync("release-notes.md", "utf8") }))' > release-request.json
+                                code=$(curl -s -o release.json -w '%{http_code}' -X POST -H "$auth" \\
+                                    -H "Accept: application/vnd.github+json" "$api/releases" --data @release-request.json || echo curl-failed)
+                                if [ "$code" != 201 ]; then
+                                    echo "Creating the GitHub release failed: HTTP $code" >&2
+                                    sed -n 1,20p release.json >&2
+                                    exit 1
+                                fi
+                                id=$(node -p "require('./release.json').id")
+                                page=$(node -p "require('./release.json').html_url")
+                                # The ZIP, its CycloneDX SBOM, and SHA-256 sums of both (so a download can be checked).
+                                sbom="release/tablight-$version.sbom.cdx.json"
+                                (cd release && sha256sum "tablight-$version.zip" "tablight-$version.sbom.cdx.json" > SHA256SUMS)
+                                for f in "$zip:application/zip" "$sbom:application/vnd.cyclonedx+json" "release/SHA256SUMS:text/plain"; do
+                                    path="${f%%:*}"
+                                    type="${f#*:}"
+                                    name="$(basename "$path")"
+                                    code=$(curl -s -o asset.json -w '%{http_code}' -X POST -H "$auth" \\
+                                        -H "Content-Type: $type" --data-binary "@$path" \\
+                                        "https://uploads.github.com/repos/janithPriyankara/tablight/releases/$id/assets?name=$name" \\
+                                        || echo curl-failed)
+                                    if [ "$code" != 201 ]; then
+                                        echo "Uploading $path failed: HTTP $code" >&2
+                                        sed -n 1,20p asset.json >&2
+                                        exit 1
+                                    fi
+                                done
+                                echo "Released: $page"
+                            '''
+                        }
+                    }
                 }
             }
         }
